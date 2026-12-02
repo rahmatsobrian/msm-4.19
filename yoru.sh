@@ -13,9 +13,9 @@ if [ -z "$VARIANT" ]; then
 fi
 
 # ================= PATH =================
-DEFCONFIG="msm8953-perf_defconfig"
-FRAGMENT="mi8953.config"
-TEMP_DEFCONFIG="msm8953-perf_temp_defconfig"
+DEFCONFIG="vendor/msm8953-perf_defconfig"
+FRAGMENT="vendor/mi8953.config"
+TEMP_DEFCONFIG="vendor/msm8953-perf_temp_defconfig"
 ROOTDIR=$(pwd)
 OUTDIR="$ROOTDIR/out/arch/arm64/boot"
 ANYKERNEL_DIR="$ROOTDIR/AnyKernel"
