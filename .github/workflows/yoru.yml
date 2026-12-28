@@ -63,7 +63,7 @@ jobs:
           TELE_SESSION: ${{ secrets.TELE_SESSION }}
         run: |
           mkdir -p logs
-          bash yoru.sh 2>&1 | tee logs/build.txt
+          bash yoru2.sh 2>&1 | tee logs/build.txt
 
       - name: Upload Build Log
         if: always()
