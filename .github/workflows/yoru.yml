@@ -44,6 +44,9 @@ jobs:
           tar -xf weebx-clang.tar.gz -C weebx-clang
           rm -f weebx-clang.tar.gz
 
+      - name: Apply non-RDP fstab patch
+        run: git apply --verbose patches/restore-fstab-nonrdp.patch
+          
       - name: Setup KernelSU
         run: |
           curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
