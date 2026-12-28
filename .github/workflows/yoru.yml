@@ -1,0 +1,88 @@
+name: Yoru Kernel
+
+on:
+  workflow_dispatch:
+  watch:
+    types: [started]
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  buildtest:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set Swap Space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 6
+
+      - name: Install Packages
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            dialog bash sed wget git curl zip tar jq expect make cmake \
+            automake autoconf llvm lld lldb clang gcc binutils bison \
+            perl gperf gawk flex bc python3 python3-pip zstd openssl \
+            unzip cpio build-essential ccache liblz4-tool libsdl1.2-dev \
+            libstdc++6 libxml2 libxml2-utils lzop pngcrush schedtool \
+            squashfs-tools xsltproc zlib1g-dev libncurses5-dev bzip2 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf \
+            gcc-arm-linux-gnueabi dos2unix kmod
+          python3 -m pip install telethon
+
+      - name: Setup WeebX Clang
+        run: |
+          mkdir -p weebx-clang
+          URL=$(curl -fsSL https://raw.githubusercontent.com/XSans0/WeebX-Clang/main/main/link.txt)
+          wget -q "$URL" -O weebx-clang.tar.gz
+          tar -xf weebx-clang.tar.gz -C weebx-clang
+          rm -f weebx-clang.tar.gz
+
+      - name: Setup KernelSU
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          
+      - name: Start Build with log
+        env:
+          KBUILD_BUILD_USER: "RahmatSobrian"
+          KBUILD_BUILD_HOST: "YoruProject"
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          TELE_API_ID: ${{ secrets.TELE_API_ID }}
+          TELE_API_HASH: ${{ secrets.TELE_API_HASH }}
+          TELE_SESSION: ${{ secrets.TELE_SESSION }}
+        run: |
+          mkdir -p logs
+          bash yoru.sh 2>&1 | tee logs/build.txt
+
+      - name: Upload Build Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: logs/build.txt
+
+      - name: Upload AnyKernel Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: anykernel-zip
+          path: AnyKernel/*.zip
+
+      - name: Upload Kernel Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-gz
+          path: out/arch/arm64/boot/Image.gz
+
+      - name: Upload DTB
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-gz-dtb
+          path: out/arch/arm64/boot/Image.gz-dtb
