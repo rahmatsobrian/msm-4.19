@@ -12,7 +12,11 @@ defaults:
 jobs:
   buildtest:
     runs-on: ubuntu-22.04
-
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [KSU, NonKSU]
+    
     steps:
       - name: Checkout
         uses: actions/checkout@v4
