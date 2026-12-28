@@ -23,7 +23,7 @@ KIMG_DTB="$OUTDIR/Image.gz-dtb"
 KIMG="$OUTDIR/Image.gz"
 
 # ========== TOOLCHAIN (CLANG) ===========
-export PATH="$ROOTDIR/clang-zyc/bin:$PATH"
+export PATH="$ROOTDIR/weebx-clang/bin:$PATH"
 
 # ================= INFO =================
 KERNEL_NAME="Yoru"
@@ -108,17 +108,24 @@ build_kernel() {
     echo -e "$yellow[+] Preparing kernel config for ${VARIANT}...$white"
     cp arch/arm64/configs/${DEFCONFIG} arch/arm64/configs/${TEMP_DEFCONFIG}
 
-    if [ "$VARIANT" == "NonKSU" ]; then
-        echo -e "$yellow[+] Stripping KSU configs for Non-KSU build...$white"
-        sed -i 's/CONFIG_KSU=y/# CONFIG_KSU is not set/g' arch/arm64/configs/${TEMP_DEFCONFIG}
-    fi
-
 # Setting config
 echo -e "$yellow[+] Preparing kernel config...$white"
 make O=out ARCH=arm64 ${TEMP_DEFCONFIG} ${FRAGMENT} || {
     send_telegram_error
     exit 1
 }
+
+    # Matikan KSU setelah fragment digabung, supaya tidak tertimpa
+    if [ "$VARIANT" == "NonKSU" ]; then
+        echo -e "$yellow[+] Disabling KSU...$white"
+        ./scripts/config --file out/.config -d KSU
+        make O=out ARCH=arm64 olddefconfig || { send_telegram_error; exit 1; }
+        if grep -q '^CONFIG_KSU=y' out/.config; then
+            echo -e "$red[✗] KSU masih aktif$white"
+            send_telegram_error
+            exit 1
+        fi
+    fi
 
     BUILD_START=$(TZ=Asia/Jakarta date +%s)
 
