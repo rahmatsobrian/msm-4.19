@@ -53,7 +53,7 @@ jobs:
           
       - name: Setup KernelSU
         run: |
-          curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+          curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s rebase
           # curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
 
       - name: Cache jumlah langkah compile
