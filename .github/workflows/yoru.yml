@@ -55,6 +55,13 @@ jobs:
         run: |
           curl -LSs "https://raw.githubusercontent.com/RexxSU/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
           # curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+
+      - name: Cache jumlah langkah compile
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: yoru-steps-${{ matrix.variant }}-${{ github.run_id }}
+          restore-keys: yoru-steps-${{ matrix.variant }}-
           
       - name: Start Build with log
         env:
