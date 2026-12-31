@@ -2,6 +2,17 @@ name: Yoru Kernel
 
 on:
   workflow_dispatch:
+    inputs:
+      variants:
+        description: "Variant yang dibangun (pisahkan dengan koma)"
+        required: false
+        default: "Vanilla,KSU,KSU+SUSFS"
+        type: string
+      tg_upload:
+        description: "Upload zip ke Telegram & Pixeldrain"
+        required: false
+        default: true
+        type: boolean
   watch:
     types: [started]
 
@@ -9,14 +20,51 @@ defaults:
   run:
     shell: bash
 
+concurrency:
+  group: yoru-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_NAME: Yoru
+  DEVICE: mi8953
+
 jobs:
-  buildtest:
+  # ---------------------------------------------------------------
+  # 1. Tentukan matriks varian dari input (default 3 varian)
+  # ---------------------------------------------------------------
+  prepare:
     runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      variants: ${{ steps.set.outputs.variants }}
+    steps:
+      - name: Build variant matrix
+        id: set
+        run: |
+          RAW="${{ github.event.inputs.variants }}"
+          [ -z "$RAW" ] && RAW="Vanilla,KSU,KSU+SUSFS"
+          MATRIX=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' |
+                   grep -v '^$' | jq -R . | jq -sc .)
+          FLAT=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' |
+                 grep -v '^$' | paste -sd ',' -)
+          echo "matrix={\"variant\":${MATRIX}}" >> "$GITHUB_OUTPUT"
+          echo "variants=${FLAT}" >> "$GITHUB_OUTPUT"
+          echo "Varian: $FLAT"
+
+  # ---------------------------------------------------------------
+  # 2. Build tiap varian (paralel)
+  # ---------------------------------------------------------------
+  build:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        variant: [KSU, NonKSU]
-    
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -44,14 +92,15 @@ jobs:
         run: |
           mkdir -p clang-zyc
           cd clang-zyc
-            wget -q $(curl -k https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-12-link.txt) -O zyc-clang.tar.gz
-            tar -xf zyc-clang.tar.gz
-            rm -f zyc-clang.tar.gz
+          wget -q $(curl -k https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-12-link.txt) -O zyc-clang.tar.gz
+          tar -xf zyc-clang.tar.gz
+          rm -f zyc-clang.tar.gz
 
       - name: Apply non-RDP fstab patch
         run: git apply --verbose patches/restore-fstab-nonrdp.patch
-          
+
       - name: Setup KernelSU
+        if: ${{ !startsWith(matrix.variant, 'Vanilla') }}
         run: |
           curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
 
@@ -61,42 +110,108 @@ jobs:
           path: .ci-cache
           key: yoru-steps-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: yoru-steps-${{ matrix.variant }}-
-          
+
       - name: Start Build with log
         env:
           KBUILD_BUILD_USER: "RahmatSobrian"
           KBUILD_BUILD_HOST: "YoruProject"
+          # Laporan Telegram ditangani job "notify" (satu pesan untuk 3 varian),
+          # jadi build hanya menulis status ke file.
+          CI_STATUS_FILE: ${{ github.workspace }}/.ci-state/${{ matrix.variant }}.json
+          TG_UPLOAD: ${{ github.event.inputs.tg_upload || 'true' }}
+          PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
+          TELE_API_ID: ${{ secrets.TELE_API_ID }}
+          TELE_API_HASH: ${{ secrets.TELE_API_HASH }}
+          TELE_SESSION: ${{ secrets.TELE_SESSION }}
+        run: |
+          mkdir -p logs .ci-state
+          bash yoru2.sh "${{ matrix.variant }}" 2>&1 | tee "logs/build-${{ matrix.variant }}.txt"
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p dist
+          find AnyKernel -maxdepth 1 -name '*.zip' -exec cp {} dist/ \; 2>/dev/null || true
+          [ -f out/arch/arm64/boot/Image.gz ] && cp out/arch/arm64/boot/Image.gz dist/ || true
+          [ -f out/arch/arm64/boot/Image.gz-dtb ] && cp out/arch/arm64/boot/Image.gz-dtb dist/ || true
+          ls -la dist || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.variant }}
+          path: logs/build-${{ matrix.variant }}.txt
+          if-no-files-found: warn
+
+      - name: Upload status
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-status-${{ matrix.variant }}
+          path: .ci-state/*.json
+          if-no-files-found: warn
+
+      - name: Upload kernel images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.variant }}
+          path: |
+            dist/Image.gz
+            dist/Image.gz-dtb
+          if-no-files-found: warn
+
+      - name: Upload AnyKernel zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: anykernel-zip-${{ matrix.variant }}
+          path: dist/*.zip
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------
+  # 3. Satu pesan Telegram untuk semua varian (diedit berkala)
+  # ---------------------------------------------------------------
+  notify:
+    needs: [prepare, build]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install notifier deps
+        run: sudo apt-get update -y && sudo apt-get install -y jq curl
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish to Telegram
+        env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
           TELE_API_ID: ${{ secrets.TELE_API_ID }}
           TELE_API_HASH: ${{ secrets.TELE_API_HASH }}
           TELE_SESSION: ${{ secrets.TELE_SESSION }}
-        run: |
-          mkdir -p logs
-          bash yoru2.sh ${{ matrix.variant }} 2>&1 | tee logs/build-${{ matrix.variant }}.txt
+          TG_UPLOAD: ${{ github.event.inputs.tg_upload || 'true' }}
+          VARIANTS: ${{ needs.prepare.outputs.variants }}
+          KERNEL_NAME: ${{ env.KERNEL_NAME }}
+          DEVICE: ${{ env.DEVICE }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_MSG: ${{ github.event.head_commit.message || github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash .github/scripts/tg_report.sh
 
-      - name: Upload Build Log
+      - name: Upload combined report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ matrix.variant }}
-          path: logs/build-${{ matrix.variant }}.txt
-
-      - name: Upload AnyKernel Zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: anykernel-zip-${{ matrix.variant }}
-          path: AnyKernel/*.zip
-
-      - name: Upload Kernel Image
-        uses: actions/upload-artifact@v4
-        with:
-          name: image-gz-${{ matrix.variant }}
-          path: out/arch/arm64/boot/Image.gz
-
-      - name: Upload DTB
-        uses: actions/upload-artifact@v4
-        with:
-          name: image-gz-dtb-${{ matrix.variant }}
-          path: out/arch/arm64/boot/Image.gz-dtb
+          name: telegram-report
+          path: .ci-report/telegram-message.html
+          if-no-files-found: warn

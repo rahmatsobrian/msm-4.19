@@ -7,9 +7,23 @@ yellow='\033[0;33m'
 white='\033[0m'
 
 # ================= VARIANT =================
+# Vanilla     : tanpa KernelSU
+# KSU         : KernelSU saja (SUSFS dimatikan)
+# KSU+SUSFS   : KernelSU + SUSFS (sesuai mi8953.config)
 VARIANT=${1:-KSU}
+case "$VARIANT" in
+    NonKSU|vanilla|NONSU) VARIANT="Vanilla" ;;
+esac
+
+# Mode CI: workflow memakai satu pesan agregat (job "notify"),
+# jadi script ini tidak mengirim laporan Telegram sendiri.
+CI_MODE=${CI_MODE:-0}
+if [ -n "${CI_STATUS_FILE:-}" ]; then
+    CI_MODE=1
+fi
 
 # ================= PATH =================
+SLUG=$(printf '%s' "$VARIANT" | tr 'A-Z+' 'a-z-' | tr -cd 'a-z0-9-')
 DEFCONFIG="vendor/msm8953-perf_defconfig"
 FRAGMENT="vendor/mi8953.config"
 TEMP_DEFCONFIG="msm8953-perf_temp_defconfig"
@@ -152,6 +166,8 @@ ${DETAIL}"
 
 # update_message [force] [header]
 update_message() {
+    # CI mode: satu pesan agregat ditangani job "notify".
+    [ "$CI_MODE" -eq 1 ] && return 0
     local force=$1 header=${2:-"🚀 <b>Build sedang berjalan</b>"} text now wait_s
     now=$(date +%s)
     if [ $now -lt $TG_BLOCK_UNTIL ]; then
@@ -199,6 +215,35 @@ send_document() {
         -F document=@"$1" -F "caption=${2:-}"
 }
 
+# ================= CI STATE =================
+# Menulis hasil build ke JSON yang dikumpulkan job "notify" sebagai artifact.
+# Ditulis atomik supaya tidak pernah terbaca setengah jadi.
+json_escape() {
+    printf '%s' "${1:-}" | jq -Rs '.'
+}
+
+write_state() {
+    local status=$1 detail=${2:-} tmp
+    [ -z "${CI_STATUS_FILE:-}" ] && return 0
+    tmp="${CI_STATUS_FILE}.tmp"
+    mkdir -p "$(dirname "$CI_STATUS_FILE")"
+    {
+        printf '{\n'
+        printf '  "variant": %s,\n' "$(json_escape "$VARIANT")"
+        printf '  "status": %s,\n' "$(json_escape "$status")"
+        printf '  "zip": %s,\n' "$(json_escape "${ZIP_NAME:-}")"
+        printf '  "kernel_version": %s,\n' "$(json_escape "${KERNEL_VERSION:-}")"
+        printf '  "build_time": %s,\n' "$(json_escape "${BUILD_TIME:-}")"
+        printf '  "log": %s,\n' "$(json_escape "$ROOTDIR/logs/build-${SLUG}.txt")"
+        printf '  "pixeldrain": %s,\n' "$(json_escape "${PD_LINK:-}")"
+        printf '  "safelink": %s,\n' "$(json_escape "${SL_LINK:-}")"
+        printf '  "detail": %s,\n' "$(json_escape "$detail")"
+        printf '  "run_id": %s,\n' "$(json_escape "${GITHUB_RUN_ID:-}")"
+        printf '  "updated_at": %s\n' "$(json_escape "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
+        printf '}\n'
+    } > "$tmp" && mv -f "$tmp" "$CI_STATUS_FILE"
+}
+
 # Dipanggil otomatis saat script keluar: pesan tidak akan "nyangkut"
 on_exit() {
     local code=$? header errors=""
@@ -210,19 +255,22 @@ on_exit() {
     DETAIL=""
     if [ $CANCELLED -eq 1 ]; then
         header="🛑 <b>Build dibatalkan</b>"
+        write_state cancelled "build dibatalkan"
     else
         header="❌ <b>Build gagal</b> (exit ${code})"
+        errors=""
         if [ -f "$MAKE_LOG" ]; then
             errors=$(grep -E 'error:|undefined symbol|Error [0-9]' "$MAKE_LOG" |
                 head -n 5 | sed "s|$ROOTDIR/||g" | cut -c1-160)
         fi
         [ -n "$errors" ] && DETAIL="<pre>$(esc "$errors")</pre>"
+        write_state failed "$(printf '%s' "$errors" | head -n 2 | tr '\n' ' ')"
     fi
-    update_message force "$header"
 
-    if [ $CANCELLED -eq 0 ]; then
+    if [ "$CI_MODE" -eq 0 ] && [ $CANCELLED -eq 0 ]; then
+        update_message force "$header"
         send_document "$MAKE_LOG" "❌ Log compile [${VARIANT}]"
-        send_document "$ROOTDIR/logs/build-${VARIANT}.txt" "📄 Log CI [${VARIANT}]"
+        send_document "$ROOTDIR/logs/build-${SLUG}.txt" "📄 Log CI [${VARIANT}]"
     fi
 }
 trap on_exit EXIT
@@ -323,15 +371,65 @@ build_kernel() {
     cp arch/arm64/configs/${DEFCONFIG} arch/arm64/configs/${TEMP_DEFCONFIG} || exit 1
     make O=out ARCH=arm64 ${TEMP_DEFCONFIG} ${FRAGMENT} || exit 1
 
-    # Matikan KSU setelah fragment digabung, supaya tidak tertimpa
-    if [ "$VARIANT" == "NonKSU" ]; then
-        echo -e "$yellow[+] Disabling KSU...$white"
-        ./scripts/config --file out/.config -d KSU
+    # Sesuaikan isi .config dengan varian yang diminta.
+    # Fragment mi8953.config sudah mengaktifkan KSU (+SUSFS), jadi varian yang
+    # butuh lebih sedikit fitur harus mematikannya setelah fragment digabung.
+    # Catatan: `scripts/config -d` hanya mengubah satu simbol, jadi opsi SUSFS
+    # yang `depends on KSU_SUSFS` harus ikut ditulis ulang.
+    SUSFS_OPTS="KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
+KSU_SUSFS_PRIORITY_UID_FILTER"
+
+    case "$VARIANT" in
+        Vanilla)
+            echo -e "$yellow[+] Vanilla: mematikan KernelSU & SUSFS...$white"
+            OFF="-d KSU"
+            for o in $SUSFS_OPTS; do OFF+=" -d $o"; done
+            ./scripts/config --file out/.config $OFF
+            ;;
+        KSU)
+            echo -e "$yellow[+] KSU: mematikan SUSFS...$white"
+            OFF=""
+            for o in $SUSFS_OPTS; do OFF+=" -d $o"; done
+            ./scripts/config --file out/.config $OFF
+            ;;
+        KSU+SUSFS)
+            echo -e "$green[+] KSU+SUSFS: memakai konfigurasi fragment apa adanya$white"
+            ;;
+        *)
+            echo -e "$red[✗] Varian tidak dikenal: ${VARIANT}$white"
+            echo -e "$red[ ] Gunakan: Vanilla | KSU | KSU+SUSFS$white"
+            exit 1
+            ;;
+    esac
+
+    if [ "$VARIANT" != "KSU+SUSFS" ]; then
         make O=out ARCH=arm64 olddefconfig || exit 1
-        if grep -q '^CONFIG_KSU=y' out/.config; then
-            echo -e "$red[✗] KSU masih aktif$white"
+    fi
+
+    # Verifikasi hasil config sesuai varian
+    if [ "$VARIANT" == "Vanilla" ] && grep -qE '^CONFIG_KSU(_SUSFS)?=y' out/.config; then
+        echo -e "$red[✗] Vanilla: KSU masih aktif$white"
+        exit 1
+    fi
+    if [ "$VARIANT" == "KSU" ]; then
+        if ! grep -qE '^CONFIG_KSU=y' out/.config; then
+            echo -e "$red[✗] KSU: CONFIG_KSU tidak aktif$white"
             exit 1
         fi
+        if grep -qE '^CONFIG_KSU_SUSFS(_[A-Z_]+)?=y' out/.config; then
+            echo -e "$red[✗] KSU: SUSFS masih aktif$white"
+            exit 1
+        fi
+    fi
+    if [ "$VARIANT" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU_SUSFS=y' out/.config; then
+        echo -e "$red[✗] KSU+SUSFS: SUSFS tidak aktif$white"
+        exit 1
+    fi
+    if [ "$VARIANT" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU=y' out/.config; then
+        echo -e "$red[✗] KSU+SUSFS: CONFIG_KSU tidak aktif$white"
+        exit 1
     fi
 
     local build_start diff
@@ -437,6 +535,12 @@ upload_telegram() {
     [ -f "$zip_path" ] || exit 1
     size=$(du -h "$zip_path" | cut -f1)
 
+    # Di CI, mirror + pengiriman file dilakukan job "notify" dalam satu album.
+    if [ "$CI_MODE" -eq 1 ]; then
+        echo -e "$green[+] CI mode: skip upload Pixeldrain/Telegram per-varian$white"
+        return 0
+    fi
+
     set_stage 4 95 "☁️ Upload ke Pixeldrain (${size})"
     response=$(curl -s -T "$zip_path" -u ":${PIXELDRAIN_API_KEY}" "https://pixeldrain.com/api/file/${ZIP_NAME}")
     id=$(jq -r '.id // empty' <<< "$response")
@@ -474,6 +578,12 @@ upload_telegram() {
 ⚠️ Safelinku: gagal dibuat"
     fi
 
+    if [ "$CI_MODE" -eq 1 ]; then
+        # File zip/log diambil job "notify" lewat artifact; jangan kirim ganda.
+        echo -e "$green[✓] CI mode: zip ${ZIP_NAME} disiapkan sebagai artifact$white"
+        return 0
+    fi
+
     send_document "$zip_path" "🔥 <b>Kernel CI Build Success</b>
 
 📱 <b>Device</b>: ${DEVICE}
@@ -496,7 +606,11 @@ BUILD_OK=1
 PCT=100
 DETAIL="🍃 ${KERNEL_VERSION} • ⌛ ${BUILD_TIME}
 📦 <code>$(esc "$ZIP_NAME")</code>"
-update_message force "✅ <b>Build selesai</b>"
-send_document "$ROOTDIR/logs/build-${VARIANT}.txt" "📄 Log CI [${VARIANT}]"
+write_state success ""
+
+if [ "$CI_MODE" -eq 0 ]; then
+    update_message force "✅ <b>Build selesai</b>"
+    send_document "$ROOTDIR/logs/build-${SLUG}.txt" "📄 Log CI [${VARIANT}]"
+fi
 
 echo -e "$green[✓] Done in $(($(date +%s) - CI_START)) seconds$white"
