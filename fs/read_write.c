@@ -586,8 +586,17 @@ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
 	return ret;
 }
 
+#ifdef CONFIG_KSU_SUSFS
+extern struct static_key_true ksud_vfs_read_key;
+extern void ksu_handle_sys_read_fd(unsigned int fd);
+#endif
+
 SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
+#ifdef CONFIG_KSU_SUSFS
+	if (static_branch_unlikely(&ksud_vfs_read_key))
+		ksu_handle_sys_read_fd(fd);
+#endif
 	return ksys_read(fd, buf, count);
 }
 
