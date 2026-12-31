@@ -15,8 +15,7 @@ case "$VARIANT" in
     NonKSU|vanilla|NONSU) VARIANT="Vanilla" ;;
 esac
 
-# Mode CI: workflow memakai satu pesan agregat (job "notify"),
-# jadi script ini tidak mengirim laporan Telegram sendiri.
+# Mode CI: semua Telegram & Safelinku ditangani job "notify" (tg_report.sh).
 CI_MODE=${CI_MODE:-0}
 if [ -n "${CI_STATUS_FILE:-}" ]; then
     CI_MODE=1
@@ -60,6 +59,7 @@ KERNEL_VERSION="unknown"
 ZIP_NAME=""
 PD_LINK=""
 SL_LINK=""
+UPLOAD_NOTE=""
 BUILD_OK=0
 CANCELLED=0
 MAKE_PID=""
@@ -109,7 +109,7 @@ make_bar() {
     echo "$bar"
 }
 
-# ================= TELEGRAM CORE =================
+# ================= TELEGRAM CORE (mode lokal) =================
 # tg_call <method> <argumen curl...>  (hasil di TG_RESP)
 tg_call() {
     local method=$1 retry
@@ -217,36 +217,28 @@ send_document() {
 # ================= CI STATE =================
 # Menulis hasil build ke JSON yang dikumpulkan job "notify" sebagai artifact.
 # Ditulis atomik supaya tidak pernah terbaca setengah jadi.
-json_escape() {
-    printf '%s' "${1:-}" | jq -Rs '.'
-}
-
 write_state() {
     local status=$1 detail=${2:-} tmp
     [ -z "${CI_STATUS_FILE:-}" ] && return 0
     tmp="${CI_STATUS_FILE}.tmp"
     mkdir -p "$(dirname "$CI_STATUS_FILE")"
-    {
-        printf '{\n'
-        printf '  "variant": %s,\n' "$(json_escape "$VARIANT")"
-        printf '  "status": %s,\n' "$(json_escape "$status")"
-        printf '  "zip": %s,\n' "$(json_escape "${ZIP_NAME:-}")"
-        printf '  "kernel_version": %s,\n' "$(json_escape "${KERNEL_VERSION:-}")"
-        printf '  "build_time": %s,\n' "$(json_escape "${BUILD_TIME:-}")"
-        printf '  "log": %s,\n' "$(json_escape "$ROOTDIR/logs/build-${VARIANT}.txt")"
-        printf '  "pixeldrain": %s,\n' "$(json_escape "${PD_LINK:-}")"
-        printf '  "safelink": %s,\n' "$(json_escape "${SL_LINK:-}")"
-        printf '  "detail": %s,\n' "$(json_escape "$detail")"
-        printf '  "run_id": %s,\n' "$(json_escape "${GITHUB_RUN_ID:-}")"
-        printf '  "updated_at": %s\n' "$(json_escape "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
-        printf '}\n'
-    } > "$tmp" && mv -f "$tmp" "$CI_STATUS_FILE"
+    jq -n \
+        --arg variant "$VARIANT" \
+        --arg status "$status" \
+        --arg zip "$ZIP_NAME" \
+        --arg kernel_version "$KERNEL_VERSION" \
+        --arg build_time "$BUILD_TIME" \
+        --arg pixeldrain "$PD_LINK" \
+        --arg safelink "$SL_LINK" \
+        --arg detail "$detail" \
+        '$ARGS.named' > "$tmp" && mv -f "$tmp" "$CI_STATUS_FILE"
 }
 
 # Dipanggil otomatis saat script keluar: pesan tidak akan "nyangkut"
 on_exit() {
     local code=$? header errors=""
     trap - EXIT
+    rm -f "$ROOTDIR/arch/arm64/configs/${TEMP_DEFCONFIG}"
     [ $BUILD_OK -eq 1 ] && return
     [ -n "$MAKE_PID" ] && kill "$MAKE_PID" 2>/dev/null
 
@@ -257,7 +249,6 @@ on_exit() {
         write_state cancelled "build dibatalkan"
     else
         header="❌ <b>Build gagal</b> (exit ${code})"
-        errors=""
         if [ -f "$MAKE_LOG" ]; then
             errors=$(grep -E 'error:|undefined symbol|Error [0-9]' "$MAKE_LOG" |
                 head -n 5 | sed "s|$ROOTDIR/||g" | cut -c1-160)
@@ -277,11 +268,10 @@ trap 'CANCELLED=1; exit 130' INT TERM
 
 # ================= COMPILE MONITOR =================
 compile_with_progress() {
-    local start done_n=0 prev_n=0 prev_t now pct rate=0 inst eta file warns ram load
+    local done_n=0 prev_n=0 prev_t now pct rate=0 inst eta file warns ram load
 
     : > "$MAKE_LOG"
-    start=$(date +%s)
-    prev_t=$start
+    prev_t=$(date +%s)
     "$@" > "$MAKE_LOG" 2>&1 &
     MAKE_PID=$!
 
@@ -332,6 +322,13 @@ compile_with_progress() {
     done_n=$(grep -cE '^  (CC|AS|LD|AR)' "$MAKE_LOG")
     echo "Total langkah compile: $done_n"
 
+    # Log compile lengkap ikut masuk ke build-<varian>.txt (lewat tee)
+    if [ "$CI_MODE" -eq 1 ]; then
+        echo "::group::Log compile lengkap"
+        cat "$MAKE_LOG"
+        echo "::endgroup::"
+    fi
+
     if [ $status -eq 0 ]; then
         mkdir -p "$(dirname "$STEPS_FILE")"
         echo "$done_n" > "$STEPS_FILE"
@@ -370,11 +367,9 @@ build_kernel() {
     cp arch/arm64/configs/${DEFCONFIG} arch/arm64/configs/${TEMP_DEFCONFIG} || exit 1
     make O=out ARCH=arm64 ${TEMP_DEFCONFIG} ${FRAGMENT} || exit 1
 
-    # Sesuaikan isi .config dengan varian yang diminta.
     # Fragment mi8953.config sudah mengaktifkan KSU (+SUSFS), jadi varian yang
     # butuh lebih sedikit fitur harus mematikannya setelah fragment digabung.
-    # Catatan: `scripts/config -d` hanya mengubah satu simbol, jadi opsi SUSFS
-    # yang `depends on KSU_SUSFS` harus ikut ditulis ulang.
+    # `scripts/config -d` hanya mengubah satu simbol, jadi semua ditulis.
     SUSFS_OPTS="KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
 KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
 KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
@@ -412,22 +407,16 @@ KSU_SUSFS_PRIORITY_UID_FILTER"
         echo -e "$red[✗] Vanilla: KSU masih aktif$white"
         exit 1
     fi
-    if [ "$VARIANT" == "KSU" ]; then
-        if ! grep -qE '^CONFIG_KSU=y' out/.config; then
-            echo -e "$red[✗] KSU: CONFIG_KSU tidak aktif$white"
-            exit 1
-        fi
-        if grep -qE '^CONFIG_KSU_SUSFS(_[A-Z_]+)?=y' out/.config; then
-            echo -e "$red[✗] KSU: SUSFS masih aktif$white"
-            exit 1
-        fi
+    if [ "$VARIANT" != "Vanilla" ] && ! grep -qE '^CONFIG_KSU=y' out/.config; then
+        echo -e "$red[✗] ${VARIANT}: CONFIG_KSU tidak aktif$white"
+        exit 1
+    fi
+    if [ "$VARIANT" == "KSU" ] && grep -qE '^CONFIG_KSU_SUSFS(_[A-Z_]+)?=y' out/.config; then
+        echo -e "$red[✗] KSU: SUSFS masih aktif$white"
+        exit 1
     fi
     if [ "$VARIANT" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU_SUSFS=y' out/.config; then
         echo -e "$red[✗] KSU+SUSFS: SUSFS tidak aktif$white"
-        exit 1
-    fi
-    if [ "$VARIANT" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU=y' out/.config; then
-        echo -e "$red[✗] KSU+SUSFS: CONFIG_KSU tidak aktif$white"
         exit 1
     fi
 
@@ -482,83 +471,73 @@ pack_kernel() {
     cd "$ROOTDIR" || exit 1
 }
 
-# ================= Safelinku =================
+# ============= Upload Pixeldrain =============
+upload_pixeldrain() {
+    local response id
+    if [ -z "$PIXELDRAIN_API_KEY" ]; then
+        UPLOAD_NOTE="PIXELDRAIN_API_KEY kosong"
+    else
+        response=$(curl -sS --retry 3 --retry-delay 5 -m 600 -T "$1" \
+            -u ":${PIXELDRAIN_API_KEY}" "https://pixeldrain.com/api/file/${ZIP_NAME}")
+        id=$(jq -r '.id // empty' <<< "$response" 2>/dev/null)
+        if [ -n "$id" ]; then
+            PD_LINK="https://pixeldrain.com/u/${id}"
+            echo -e "$green[✓] Pixeldrain: $PD_LINK$white"
+            return 0
+        fi
+        UPLOAD_NOTE="Pixeldrain: $(jq -r '.message // .value // empty' <<< "$response" 2>/dev/null)"
+    fi
+    echo -e "$red[✗] Upload Pixeldrain gagal. ${UPLOAD_NOTE}$white"
+    return 1
+}
+
+# ================= Safelinku (mode lokal) =================
 make_safelink() {
-    python3 << 'EOF'
-import asyncio, os, re, logging
-from telethon import TelegramClient, events
+    PD_LINK="$PD_LINK" timeout 90 python3 << 'EOF'
+import asyncio, os, re
+from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-logging.basicConfig(level=logging.ERROR)
-
-api_id = os.environ.get("TELE_API_ID", "")
-api_hash = os.environ.get("TELE_API_HASH", "")
-session_string = os.environ.get("TELE_SESSION", "")
-pd_link = os.environ.get("PD_LINK", "")
-bot_username = "@safelinku_com_bot"
-
 async def main():
-    if not api_id or not api_hash or not session_string:
-        print("Generation Failed (Missing Telegram Secrets)")
-        return
-    if not pd_link.startswith("http"):
-        print("Generation Failed (Pixeldrain failed)")
-        return
-
-    client = TelegramClient(StringSession(session_string), int(api_id), api_hash)
-    await client.start()
-    future = asyncio.get_running_loop().create_future()
-
-    @client.on(events.NewMessage(chats=bot_username, incoming=True))
-    async def handler(event):
-        urls = re.findall(r'(https?://[^\s]+)', event.message.message)
-        if urls and not future.done():
-            future.set_result(urls[-1])
-
-    await client.send_message(bot_username, f"/shortlink {pd_link}")
+    client = TelegramClient(StringSession(os.environ["TELE_SESSION"]),
+                            int(os.environ["TELE_API_ID"]), os.environ["TELE_API_HASH"])
+    await client.connect()
     try:
-        res = await asyncio.wait_for(future, timeout=15.0)
-    except asyncio.TimeoutError:
-        res = "Generation Failed (Bot Timeout)"
-
-    print(res)
-    await client.disconnect()
+        if not await client.is_user_authorized():
+            raise SystemExit("TELE_SESSION tidak valid")
+        async with client.conversation("@safelinku_com_bot", timeout=30) as conv:
+            await conv.send_message("/shortlink " + os.environ["PD_LINK"])
+            for _ in range(3):
+                reply = await conv.get_response()
+                urls = [u for u in re.findall(r"https?://\S+", reply.raw_text)
+                        if "pixeldrain.com" not in u]
+                if urls:
+                    print(urls[-1])
+                    return
+    finally:
+        await client.disconnect()
 
 asyncio.run(main())
 EOF
 }
 
-# ============= Upload To Pixeldrain & Telegram =============
-upload_telegram() {
-    local zip_path="$ANYKERNEL_DIR/$ZIP_NAME" size response id result links
+# ============= Upload =============
+upload_kernel() {
+    local zip_path="$ANYKERNEL_DIR/$ZIP_NAME" size links
     [ -f "$zip_path" ] || exit 1
     size=$(du -h "$zip_path" | cut -f1)
 
     set_stage 4 95 "☁️ Upload ke Pixeldrain (${size})"
-    response=$(curl -s -T "$zip_path" -u ":${PIXELDRAIN_API_KEY}" "https://pixeldrain.com/api/file/${ZIP_NAME}")
-    id=$(jq -r '.id // empty' <<< "$response")
-    if [ -n "$id" ]; then
-        PD_LINK="https://pixeldrain.com/u/${id}"
-        echo -e "$green[✓] Pixeldrain: $PD_LINK$white"
-    else
-        echo -e "$red[✗] Upload Pixeldrain gagal: $response$white"
-    fi
+    upload_pixeldrain "$zip_path"
 
-    DETAIL="🔗 Membuat shortlink Safelinku..."
-    PCT=97
-    update_message force
-    result=$(PD_LINK="$PD_LINK" make_safelink)
-    if [[ "$result" == http* ]]; then
-        SL_LINK=$result
-    else
-        echo -e "$red[✗] Safelinku: $result$white"
-    fi
-
-    DETAIL="📤 Mengirim zip ke Telegram..."
-    PCT=99
-    update_message force
+    # CI: Safelinku & Telegram dikerjakan job "notify"
+    [ "$CI_MODE" -eq 1 ] && return 0
 
     if [ -n "$PD_LINK" ]; then
+        DETAIL="🔗 Membuat shortlink Safelinku..."
+        PCT=97
+        update_message force
+        SL_LINK=$(make_safelink) || SL_LINK=""
         links="🔗 <a href=\"${PD_LINK}\">Direct Download (Pixeldrain)</a>"
     else
         links="⚠️ Pixeldrain: upload gagal"
@@ -571,11 +550,9 @@ upload_telegram() {
 ⚠️ Safelinku: gagal dibuat"
     fi
 
-    if [ "$CI_MODE" -eq 1 ]; then
-        # Zip dikirim job "notify" (satu album); di sini cukup link-nya.
-        echo -e "$green[✓] CI mode: ${ZIP_NAME} siap, Pixeldrain: ${PD_LINK:-gagal}, Safelinku: ${SL_LINK:-gagal}$white"
-        return 0
-    fi
+    DETAIL="📤 Mengirim zip ke Telegram..."
+    PCT=99
+    update_message force
 
     send_document "$zip_path" "🔥 <b>Kernel CI Build Success</b>
 
@@ -592,14 +569,14 @@ ${links}" || echo -e "$red[✗] Kirim zip gagal: $TG_RESP$white"
 # ================= RUN =================
 build_kernel
 pack_kernel
-upload_telegram
+upload_kernel
 
 close_stage done
 BUILD_OK=1
 PCT=100
 DETAIL="🍃 ${KERNEL_VERSION} • ⌛ ${BUILD_TIME}
 📦 <code>$(esc "$ZIP_NAME")</code>"
-write_state success ""
+write_state success "$UPLOAD_NOTE"
 
 if [ "$CI_MODE" -eq 0 ]; then
     update_message force "✅ <b>Build selesai</b>"
