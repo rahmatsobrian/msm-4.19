@@ -3,14 +3,14 @@
 # tg_report.sh - laporan build Yoru untuk banyak varian dalam SATU pesan Telegram.
 #
 # Dipanggil oleh job "notify" di .github/workflows/yoru.yml setelah semua job
-# build selesai. Pesan dikirim sekali, lalu diedit (editMessageText) setiap kali
-# data berubah. Zip tiap varian dikirim sebagai album (media group) dan link-nya
-# ditaruh di tombol inline pesan.
+# build selesai. Satu pesan dikirim (atau diedit), lalu diedit lagi setelah file
+# diunggah. Zip tiap varian dikirim sebagai satu album; log varian yang gagal
+# dikirim sebagai dokumen terpisah.
 #
 # Env yang dipakai:
 #   TG_BOT_TOKEN, TG_CHAT_ID          wajib untuk laporan Telegram
 #   VARIANTS                          daftar varian, dipisah koma
-#   PIXELDRAIN_API_KEY, TELE_*        opsional (mirror & shortlink)
+#   PIXELDRAIN_API_KEY, TELE_*        opsional (shortlink Safelinku)
 #   TG_UPLOAD                         1/true untuk kirim file, 0/false untuk skip
 #   KERNEL_NAME, DEVICE, RUN_URL, COMMIT_MSG, RUN_ID, REPO, REF_NAME
 
@@ -33,15 +33,11 @@ COMMIT=${COMMIT_MSG:-"-"}
 COMMIT=${COMMIT%%$'\n'*}
 COMMIT=$(printf '%s' "$COMMIT" | cut -c1-64)
 
+FOOTER=""
+
 # ---------------------------------------------------------------------------
 # helper umum
 # ---------------------------------------------------------------------------
-if command -v python3 >/dev/null 2>&1; then
-    urlenc() { python3 -c 'import sys,urllib.parse; sys.stdout.write(urllib.parse.quote(sys.argv[1]))' "$1"; }
-else
-    urlenc() { printf '%s' "$1" | jq -sRr @uri; }
-fi
-
 esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 
 label_of() {
@@ -74,6 +70,7 @@ tg_call() {
 # ---------------------------------------------------------------------------
 declare -A ST ZIP PD SL LOG DETAIL VERSION BUILDTIME
 UPLOAD_FILES=()
+FAILED_LOGS=()
 
 for v in "${VARIANT_LIST[@]}"; do
     [ -z "$v" ] && continue
@@ -88,7 +85,6 @@ for v in "${VARIANT_LIST[@]}"; do
         VERSION[$v]=$(jq -r '.kernel_version // empty' "$sf")
         BUILDTIME[$v]=$(jq -r '.build_time // empty' "$sf")
     else
-        # tidak ada status file: ambil kesimpulan dari artifact
         if compgen -G "$ART/anykernel-zip-$v/*.zip" >/dev/null; then
             ST[$v]=success
             ZIP[$v]=$(basename "$(ls "$ART/anykernel-zip-$v"/*.zip | head -n1)")
@@ -98,13 +94,15 @@ for v in "${VARIANT_LIST[@]}"; do
         DETAIL[$v]="status tidak tersedia (job tidak menulis state)"
     fi
 
-    lf=$(ls "$ART/build-log-$v"/*.txt 2>/dev/null | head -n1)
-    [ -n "$lf" ] && LOG[$v]=$lf
-    [ -n "${LOG[$v]:-}" ] && [ ! -f "${LOG[$v]}" ] && LOG[$v]=""
-
     zp=$(ls "$ART/anykernel-zip-$v"/*.zip 2>/dev/null | head -n1)
     [ -n "$zp" ] && UPLOAD_FILES+=("$zp")
     [ -n "${ZIP[$v]:-}" ] || ZIP[$v]=$(basename "${zp:-}")
+
+    lf=$(ls "$ART/build-log-$v"/*.txt 2>/dev/null | head -n1)
+    [ -n "$lf" ] && LOG[$v]=$lf
+    if [ "${ST[$v]}" != "success" ] && [ -n "${LOG[$v]:-}" ] && [ -f "${LOG[$v]}" ]; then
+        FAILED_LOGS+=("$v:${LOG[$v]}")
+    fi
 
     # status "success" tapi zip tidak ada -> anggap gagal
     if [ "${ST[$v]}" == "success" ] && [ -z "${zp:-}" ]; then
@@ -117,7 +115,7 @@ done
 # render pesan
 # ---------------------------------------------------------------------------
 bar() {
-    local pct=$1 filled=$(( $1 * 12 / 100 )) i out=""
+    local filled=$(( $1 * 12 / 100 )) i out=""
     for ((i = 0; i < 12; i++)); do
         if [ $i -lt $filled ]; then out+="▰"; else out+="▱"; fi
     done
@@ -141,47 +139,52 @@ else
     HEADER="⚠️ <b>Build parsial — ${ok}/${total} varian sukses</b>"
 fi
 
-{
-    printf '%s\n\n' "$HEADER"
-    printf '📦 <b>%s</b> • %s\n' "$(esc "$KERNEL_NAME")" "$(esc "$DEVICE")"
-    printf '<code>%s</code>\n' "$(esc "$COMMIT")"
-    printf '<code>%s</code> <b>%d%%</b>  <i>%d/%d sukses</i>\n\n' "$(bar $pct)" "$pct" "$ok" "$total"
+render_message() {
+    {
+        printf '%s\n\n' "$HEADER"
+        printf '📦 <b>%s</b> • %s\n' "$(esc "$KERNEL_NAME")" "$(esc "$DEVICE")"
+        printf '<code>%s</code>\n' "$(esc "$COMMIT")"
+        printf '<code>%s</code> <b>%d%%</b>  <i>%d/%d sukses</i>\n\n' "$(bar $pct)" "$pct" "$ok" "$total"
 
+        for v in "${VARIANT_LIST[@]}"; do
+            [ -z "$v" ] && continue
+            printf '%s <b>%s</b>\n' "$(icon_of "${ST[$v]}")" "$(esc "$(label_of "$v")")"
+            [ -n "${VERSION[$v]:-}" ] && printf '   🍃 %s' "$(esc "${VERSION[$v]}")"
+            [ -n "${BUILDTIME[$v]:-}" ] && printf ' • ⌛ %s' "$(esc "${BUILDTIME[$v]}")"
+            [ -n "${VERSION[$v]:-}${BUILDTIME[$v]:-}" ] && printf '\n'
+            printf '   📦 <code>%s</code>\n' "$(esc "${ZIP[$v]:-tidak ada}")"
+            [ -n "${DETAIL[$v]:-}" ] && printf '   <i>%s</i>\n' "$(esc "$(printf '%s' "${DETAIL[$v]}" | head -c 300)")"
+            [ -n "${PD[$v]:-}" ] && printf '   🔗 <a href="%s">Pixeldrain</a>\n' "$(esc "${PD[$v]}")"
+            [ -n "${SL[$v]:-}" ] && printf '   💰 <a href="%s">Safelinku</a>\n' "$(esc "${SL[$v]}")"
+            printf '\n'
+        done
+
+        printf '🔗 <a href="%s">Lihat workflow run</a>\n' "$(esc "$RUN_URL")"
+        printf '<i>%s • ref %s • run %s</i>\n' "$(date -u '+%d %b %Y %H:%M UTC')" "$(esc "${REF_NAME:-head}")" "$(esc "${RUN_ID:--}")"
+        [ -n "$FOOTER" ] && printf '\n%s\n' "$FOOTER"
+    } > "$OUT"
+}
+
+# ---------------------------------------------------------------------------
+# inline keyboard: satu baris per varian + tombol run
+# ---------------------------------------------------------------------------
+build_keyboard() {
+    local rows="" v lbl row
     for v in "${VARIANT_LIST[@]}"; do
         [ -z "$v" ] && continue
         lbl=$(label_of "$v")
-        printf '%s <b>%s</b>\n' "$(icon_of "${ST[$v]}")" "$(esc "$lbl")"
-        [ -n "${VERSION[$v]:-}" ] && printf '   🍃 %s' "$(esc "${VERSION[$v]}")"
-        [ -n "${BUILDTIME[$v]:-}" ] && printf ' • ⌛ %s' "$(esc "${BUILDTIME[$v]}")"
-        [ -n "${VERSION[$v]:-}${BUILDTIME[$v]:-}" ] && printf '\n'
-        printf '   📦 <code>%s</code>\n' "$(esc "${ZIP[$v]:-tidak ada}")"
-        [ -n "${DETAIL[$v]:-}" ] && printf '   <i>%s</i>\n' "$(esc "$(printf '%s' "${DETAIL[$v]}" | head -c 300)")"
-        [ -n "${PD[$v]:-}" ] && printf '   🔗 <a href="%s">Pixeldrain</a>\n' "$(esc "${PD[$v]}")"
-        [ -n "${SL[$v]:-}" ] && printf '   💰 <a href="%s">Safelinku</a>\n' "$(esc "${SL[$v]}")"
-        printf '\n'
+        row=""
+        [ -n "${PD[$v]:-}" ] && row+="{\"text\":\"📥 ${lbl}\",\"url\":\"${PD[$v]}\"},"
+        [ -n "${SL[$v]:-}" ] && row+="{\"text\":\"💰 ${lbl}\",\"url\":\"${SL[$v]}\"},"
+        [ -n "$row" ] && rows+="[${row%,}],"
     done
-
-    printf '🔗 <a href="%s">Lihat workflow run</a>\n' "$(esc "$RUN_URL")"
-    printf '<i>%s • ref %s • run %s</i>\n' "$(date -u '+%d %b %Y %H:%M UTC')" "$(esc "${REF_NAME:-head}")" "$(esc "${RUN_ID:--}")"
-} > "$OUT"
-
-escaped=$(urlenc "$(cat "$OUT")")
+    rows+="[{\"text\":\"📜 Workflow Run\",\"url\":\"${RUN_URL}\"}]"
+    REPLY_MARKUP="{\"inline_keyboard\":[${rows}]}"
+}
 
 # ---------------------------------------------------------------------------
 # kirim / edit pesan
 # ---------------------------------------------------------------------------
-# carousel link di inline keyboard, satu tombol per varian yang punya zip
-KB=""
-for v in "${VARIANT_LIST[@]}"; do
-    [ -z "$v" ] && continue
-    u=${PD[$v]:-}
-    [ -z "$u" ] && continue
-    lbl=$(label_of "$v")
-    KB+="{\"text\":\"📥 ${lbl}\",\"url\":\"${u}\"},"
-done
-KB+="{\"text\":\"📜 Workflow Run\",\"url\":\"${RUN_URL}\"},"
-REPLY_MARKUP="{\"inline_keyboard\":[[${KB%,}]]}"
-
 MSG_ID_FILE="$STATE/message_id"
 MSG_ID=""
 [ -s "$MSG_ID_FILE" ] && MSG_ID=$(tr -dc '0-9' < "$MSG_ID_FILE")
@@ -195,7 +198,6 @@ send_or_edit() {
             -d disable_web_page_preview=true \
             --data-urlencode "text=$(cat "$OUT")" \
             --data-urlencode "reply_markup=$REPLY_MARKUP" && return 0
-        # pesan lama hilang / tidak bisa diedit -> kirim ulang
         echo "edit gagal, mengirim pesan baru"
     fi
     tg_call sendMessage \
@@ -208,6 +210,64 @@ send_or_edit() {
         && MSG_ID=$(jq -r '.result.message_id' <<< "$RESP")
 }
 
+# ---------------------------------------------------------------------------
+# kirim file
+# ---------------------------------------------------------------------------
+send_log_files() {
+    local item v f
+    for item in "${FAILED_LOGS[@]}"; do
+        v=${item%%:*}
+        f=${item#*:}
+        [ -f "$f" ] || continue
+        tg_call sendDocument \
+            -F chat_id="$TG_CHAT_ID" \
+            -F parse_mode=HTML \
+            -F "document=@$f" \
+            -F "caption=❌ <b>Log build ${v}</b>" \
+            || echo "kirim log ${v} gagal: $RESP"
+    done
+}
+
+send_zips() {
+    local media args i=0 f
+    [ ${#UPLOAD_FILES[@]} -eq 0 ] && return 0
+
+    if [ ${#UPLOAD_FILES[@]} -eq 1 ]; then
+        tg_call sendDocument \
+            -F chat_id="$TG_CHAT_ID" \
+            -F parse_mode=HTML \
+            -F "document=@${UPLOAD_FILES[0]}" \
+            -F "caption=🔥 <b>${KERNEL_NAME} - ${DEVICE}</b>" \
+            || echo "sendDocument gagal: $RESP"
+        return 0
+    fi
+
+    media="["
+    args=(-F "chat_id=$TG_CHAT_ID")
+    for f in "${UPLOAD_FILES[@]}"; do
+        args+=(-F "file$i=@$f")
+        media+="{\"type\":\"document\",\"media\":\"attach://file${i}\"},"
+        i=$((i + 1))
+    done
+    media="${media%,}]"
+    args+=(-F "media=$media")
+
+    tg_call sendMediaGroup "${args[@]}" || {
+        echo "sendMediaGroup gagal: $RESP"
+        # fallback: kirim satu per satu
+        for f in "${UPLOAD_FILES[@]}"; do
+            tg_call sendDocument -F chat_id="$TG_CHAT_ID" -F "document=@$f" \
+                || echo "sendDocument gagal: $RESP"
+        done
+    }
+}
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+render_message
+build_keyboard
+
 if [ -z "${TG_BOT_TOKEN:-}" ] || [ -z "${TG_CHAT_ID:-}" ]; then
     echo "TG_BOT_TOKEN/TG_CHAT_ID kosong: laporan hanya ditulis ke $OUT"
     cat "$OUT"
@@ -219,34 +279,18 @@ if ! send_or_edit; then
 fi
 echo "pesan laporan: ${MSG_ID:-?}"
 
-# ---------------------------------------------------------------------------
-# upload zip sebagai satu album (media group) + mirror pixeldrain
-# ---------------------------------------------------------------------------
-[ "$TG_UPLOAD" == "0" ] || [ "$TG_UPLOAD" == "false" ] && exit 0
-[ ${#UPLOAD_FILES[@]} -eq 0 ] && exit 0
+if [ "$TG_UPLOAD" != "0" ] && [ "$TG_UPLOAD" != "false" ]; then
+    sent_zips=${#UPLOAD_FILES[@]}
+    sent_logs=${#FAILED_LOGS[@]}
 
-MEDIA="["
-ALBUM=()
-i=0
-for f in "${UPLOAD_FILES[@]}"; do
-    ALBUM+=(-F "file$i=@$f")
-    MEDIA+="{\"type\":\"document\",\"media\":\"attach://file${i}\"},"
-    i=$((i + 1))
-done
-MEDIA="${MEDIA%,}]"
+    send_log_files
+    send_zips
 
-if [ $i -gt 1 ]; then
-    tg_call sendMediaGroup \
-        -d chat_id="$TG_CHAT_ID" \
-        -d parse_mode=HTML \
-        --data-urlencode "media=$MEDIA" \
-        "${ALBUM[@]}" || echo "sendMediaGroup gagal: $RESP"
-else
-    tg_call sendDocument \
-        -F chat_id="$TG_CHAT_ID" \
-        -F parse_mode=HTML \
-        -F "document=@${UPLOAD_FILES[0]}" \
-        -F "caption=🔥 <b>${KERNEL_NAME} - ${DEVICE}</b>" || echo "sendDocument gagal: $RESP"
+    if [ "$sent_zips" -gt 0 ] || [ "$sent_logs" -gt 0 ]; then
+        FOOTER="📤 Terkirim: <b>${sent_zips}</b> zip kernel, <b>${sent_logs}</b> log build"
+        render_message
+        send_or_edit || true
+    fi
 fi
 
 exit 0

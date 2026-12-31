@@ -23,7 +23,6 @@ if [ -n "${CI_STATUS_FILE:-}" ]; then
 fi
 
 # ================= PATH =================
-SLUG=$(printf '%s' "$VARIANT" | tr 'A-Z+' 'a-z-' | tr -cd 'a-z0-9-')
 DEFCONFIG="vendor/msm8953-perf_defconfig"
 FRAGMENT="vendor/mi8953.config"
 TEMP_DEFCONFIG="msm8953-perf_temp_defconfig"
@@ -234,7 +233,7 @@ write_state() {
         printf '  "zip": %s,\n' "$(json_escape "${ZIP_NAME:-}")"
         printf '  "kernel_version": %s,\n' "$(json_escape "${KERNEL_VERSION:-}")"
         printf '  "build_time": %s,\n' "$(json_escape "${BUILD_TIME:-}")"
-        printf '  "log": %s,\n' "$(json_escape "$ROOTDIR/logs/build-${SLUG}.txt")"
+        printf '  "log": %s,\n' "$(json_escape "$ROOTDIR/logs/build-${VARIANT}.txt")"
         printf '  "pixeldrain": %s,\n' "$(json_escape "${PD_LINK:-}")"
         printf '  "safelink": %s,\n' "$(json_escape "${SL_LINK:-}")"
         printf '  "detail": %s,\n' "$(json_escape "$detail")"
@@ -270,7 +269,7 @@ on_exit() {
     if [ "$CI_MODE" -eq 0 ] && [ $CANCELLED -eq 0 ]; then
         update_message force "$header"
         send_document "$MAKE_LOG" "❌ Log compile [${VARIANT}]"
-        send_document "$ROOTDIR/logs/build-${SLUG}.txt" "📄 Log CI [${VARIANT}]"
+        send_document "$ROOTDIR/logs/build-${VARIANT}.txt" "📄 Log CI [${VARIANT}]"
     fi
 }
 trap on_exit EXIT
@@ -535,12 +534,6 @@ upload_telegram() {
     [ -f "$zip_path" ] || exit 1
     size=$(du -h "$zip_path" | cut -f1)
 
-    # Di CI, mirror + pengiriman file dilakukan job "notify" dalam satu album.
-    if [ "$CI_MODE" -eq 1 ]; then
-        echo -e "$green[+] CI mode: skip upload Pixeldrain/Telegram per-varian$white"
-        return 0
-    fi
-
     set_stage 4 95 "☁️ Upload ke Pixeldrain (${size})"
     response=$(curl -s -T "$zip_path" -u ":${PIXELDRAIN_API_KEY}" "https://pixeldrain.com/api/file/${ZIP_NAME}")
     id=$(jq -r '.id // empty' <<< "$response")
@@ -579,8 +572,8 @@ upload_telegram() {
     fi
 
     if [ "$CI_MODE" -eq 1 ]; then
-        # File zip/log diambil job "notify" lewat artifact; jangan kirim ganda.
-        echo -e "$green[✓] CI mode: zip ${ZIP_NAME} disiapkan sebagai artifact$white"
+        # Zip dikirim job "notify" (satu album); di sini cukup link-nya.
+        echo -e "$green[✓] CI mode: ${ZIP_NAME} siap, Pixeldrain: ${PD_LINK:-gagal}, Safelinku: ${SL_LINK:-gagal}$white"
         return 0
     fi
 
@@ -610,7 +603,7 @@ write_state success ""
 
 if [ "$CI_MODE" -eq 0 ]; then
     update_message force "✅ <b>Build selesai</b>"
-    send_document "$ROOTDIR/logs/build-${SLUG}.txt" "📄 Log CI [${VARIANT}]"
+    send_document "$ROOTDIR/logs/build-${VARIANT}.txt" "📄 Log CI [${VARIANT}]"
 fi
 
 echo -e "$green[✓] Done in $(($(date +%s) - CI_START)) seconds$white"

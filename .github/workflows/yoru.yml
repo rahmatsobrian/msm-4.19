@@ -46,11 +46,10 @@ jobs:
         run: |
           RAW="${{ github.event.inputs.variants }}"
           [ -z "$RAW" ] && RAW="Vanilla,KSU,KSU+SUSFS"
-          MATRIX=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' |
-                   grep -v '^$' | jq -R . | jq -sc .)
-          FLAT=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' |
-                 grep -v '^$' | paste -sd ',' -)
-          echo "matrix={\"variant\":${MATRIX}}" >> "$GITHUB_OUTPUT"
+          LIST=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$')
+          MATRIX=$(printf '%s\n' "$LIST" | sed 's/.*/"&"/' | paste -sd, -)
+          FLAT=$(printf '%s\n' "$LIST" | paste -sd, -)
+          echo "matrix={\"variant\":[${MATRIX}]}" >> "$GITHUB_OUTPUT"
           echo "variants=${FLAT}" >> "$GITHUB_OUTPUT"
           echo "Varian: $FLAT"
 
@@ -118,7 +117,6 @@ jobs:
           # Laporan Telegram ditangani job "notify" (satu pesan untuk 3 varian),
           # jadi build hanya menulis status ke file.
           CI_STATUS_FILE: ${{ github.workspace }}/.ci-state/${{ matrix.variant }}.json
-          TG_UPLOAD: ${{ github.event.inputs.tg_upload || 'true' }}
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
           TELE_API_ID: ${{ secrets.TELE_API_ID }}
           TELE_API_HASH: ${{ secrets.TELE_API_HASH }}
@@ -143,6 +141,7 @@ jobs:
           name: build-log-${{ matrix.variant }}
           path: logs/build-${{ matrix.variant }}.txt
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload status
         if: always()
@@ -151,6 +150,7 @@ jobs:
           name: ci-status-${{ matrix.variant }}
           path: .ci-state/*.json
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload kernel images
         if: always()
@@ -161,6 +161,7 @@ jobs:
             dist/Image.gz
             dist/Image.gz-dtb
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload AnyKernel zip
         uses: actions/upload-artifact@v4
@@ -168,6 +169,7 @@ jobs:
           name: anykernel-zip-${{ matrix.variant }}
           path: dist/*.zip
           if-no-files-found: warn
+          retention-days: 7
 
   # ---------------------------------------------------------------
   # 3. Satu pesan Telegram untuk semua varian (diedit berkala)
@@ -186,6 +188,7 @@ jobs:
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
+        continue-on-error: true
         with:
           path: artifacts
 
@@ -215,3 +218,4 @@ jobs:
           name: telegram-report
           path: .ci-report/telegram-message.html
           if-no-files-found: warn
+          retention-days: 7

@@ -1728,11 +1728,11 @@ static int exec_binprm(struct linux_binprm *bprm)
 	return ret;
 }
 
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 extern struct static_key_true ksu_sucompat_key;
 extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
 			void *envp, int *flags);
-#endif // #ifdef CONFIG_KSU_SUSFS
+#endif // #if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 
 /*
  * sys_execve() executes a new program.
@@ -1746,14 +1746,14 @@ static int __do_execve_file(int fd, struct filename *filename,
 	struct linux_binprm *bprm;
 	struct files_struct *displaced;
 	int retval;
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 	bool is_su_session = false;
-#endif // #ifdef CONFIG_KSU_SUSFS
+#endif // #if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 
 	if (IS_ERR(filename))
 		return PTR_ERR(filename);
 
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 	if (likely(susfs_is_current_proc_no_su()))
 		goto orig_flow;
 
@@ -1761,7 +1761,7 @@ static int __do_execve_file(int fd, struct filename *filename,
 		is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
 
 orig_flow:
-#endif // #ifdef CONFIG_KSU_SUSFS
+#endif // #if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 
 	/*
 	 * We move the actual failure in case of RLIMIT_NPROC excess from
@@ -1876,10 +1876,10 @@ orig_flow:
 	}
 
 	retval = exec_binprm(bprm);
-#ifdef CONFIG_KSU_SUSFS
+#if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 	if (unlikely(is_su_session))
 		(void)ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
-#endif // #ifdef CONFIG_KSU_SUSFS
+#endif // #if defined(CONFIG_KSU_SUSFS) && defined(CONFIG_JUMP_LABEL) && !defined(CONFIG_KSU_TAMPER_SYSCALL_TABLE) && !defined(CONFIG_KSU_HACK_ARM64_BRANCH_LINK)
 	if (retval < 0)
 		goto out;
 
