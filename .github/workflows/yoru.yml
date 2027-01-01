@@ -6,7 +6,7 @@ on:
       variants:
         description: "Variant yang dibangun (pisahkan dengan koma)"
         required: false
-        default: "Vanilla,KSU,KSU+SUSFS"
+        default: "Vanilla,KSU,KSU+SUSFS,KSU+NoMount,KSU+SUSFS+NoMount"
         type: string
       tg_upload:
         description: "Upload zip ke Telegram"
@@ -42,7 +42,7 @@ jobs:
         env:
           RAW_INPUT: ${{ github.event.inputs.variants }}
         run: |
-          RAW="${RAW_INPUT:-Vanilla,KSU,KSU+SUSFS}"
+          RAW="${RAW_INPUT:-Vanilla,KSU,KSU+SUSFS,KSU+NoMount,KSU+SUSFS+NoMount}"
           LIST=$(printf '%s' "$RAW" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^$')
           MATRIX=$(printf '%s\n' "$LIST" | sed 's/.*/"&"/' | paste -sd, -)
           FLAT=$(printf '%s\n' "$LIST" | paste -sd, -)
@@ -94,6 +94,11 @@ jobs:
         if: ${{ !startsWith(matrix.variant, 'Vanilla') }}
         run: |
           curl -LSs "https://raw.githubusercontent.com/MasMasBertelur/KernelSU/refs/heads/main/kernel/setup.sh" | bash -s main
+
+      - name: Setup NoMount
+        if: ${{ endsWith(matrix.variant, '+NoMount') }}
+        run: |
+          curl -LSsf https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh | bash -s dev
 
       - name: Cache jumlah langkah compile
         uses: actions/cache@v4
