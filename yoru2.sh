@@ -10,10 +10,15 @@ white='\033[0m'
 # Vanilla     : tanpa KernelSU
 # KSU         : KernelSU saja (SUSFS dimatikan)
 # KSU+SUSFS   : KernelSU + SUSFS (sesuai mi8953.config)
+# KSU+NoMount       : KernelSU + NoMount (SUSFS dimatikan)
+# KSU+SUSFS+NoMount : KernelSU + SUSFS + NoMount
 VARIANT=${1:-KSU}
 case "$VARIANT" in
     NonKSU|vanilla|NONSU) VARIANT="Vanilla" ;;
 esac
+BASE=${VARIANT%+NoMount}     # varian tanpa akhiran +NoMount
+NOMOUNT=0
+[ "$BASE" != "$VARIANT" ] && NOMOUNT=1
 
 # Mode CI: semua Telegram & Safelinku ditangani job "notify" (tg_report.sh).
 CI_MODE=${CI_MODE:-0}
@@ -375,7 +380,7 @@ KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
 KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
 KSU_SUSFS_PRIORITY_UID_FILTER"
 
-    case "$VARIANT" in
+    case "$BASE" in
         Vanilla)
             echo -e "$yellow[+] Vanilla: mematikan KernelSU & SUSFS...$white"
             OFF="-d KSU"
@@ -393,14 +398,21 @@ KSU_SUSFS_PRIORITY_UID_FILTER"
             ;;
         *)
             echo -e "$red[✗] Varian tidak dikenal: ${VARIANT}$white"
-            echo -e "$red[ ] Gunakan: Vanilla | KSU | KSU+SUSFS$white"
+            echo -e "$red[ ] Gunakan: Vanilla | KSU | KSU+SUSFS | KSU+NoMount | KSU+SUSFS+NoMount$white"
             exit 1
             ;;
     esac
 
-    if [ "$VARIANT" != "KSU+SUSFS" ]; then
-        make O=out ARCH=arm64 olddefconfig || exit 1
+    if [ $NOMOUNT -eq 1 ]; then
+        if [ ! -f fs/nomount/Kconfig ]; then
+            echo -e "$red[✗] Source NoMount belum dipasang (jalankan setup.sh)$white"
+            exit 1
+        fi
+        ./scripts/config --file out/.config -e KEYS -e NOMOUNT
+    else
+        ./scripts/config --file out/.config -d NOMOUNT
     fi
+    make O=out ARCH=arm64 olddefconfig || exit 1
 
     # Verifikasi hasil config sesuai varian
     if [ "$VARIANT" == "Vanilla" ] && grep -qE '^CONFIG_KSU(_SUSFS)?=y' out/.config; then
@@ -411,12 +423,21 @@ KSU_SUSFS_PRIORITY_UID_FILTER"
         echo -e "$red[✗] ${VARIANT}: CONFIG_KSU tidak aktif$white"
         exit 1
     fi
-    if [ "$VARIANT" == "KSU" ] && grep -qE '^CONFIG_KSU_SUSFS(_[A-Z_]+)?=y' out/.config; then
+    if [ "$BASE" == "KSU" ] && grep -qE '^CONFIG_KSU_SUSFS(_[A-Z_]+)?=y' out/.config; then
         echo -e "$red[✗] KSU: SUSFS masih aktif$white"
         exit 1
     fi
-    if [ "$VARIANT" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU_SUSFS=y' out/.config; then
+    if [ "$BASE" == "KSU+SUSFS" ] && ! grep -qE '^CONFIG_KSU_SUSFS=y' out/.config; then
         echo -e "$red[✗] KSU+SUSFS: SUSFS tidak aktif$white"
+        exit 1
+    fi
+
+    if [ $NOMOUNT -eq 1 ] && ! grep -qE '^CONFIG_NOMOUNT=y' out/.config; then
+        echo -e "$red[✗] ${VARIANT}: CONFIG_NOMOUNT tidak aktif$white"
+        exit 1
+    fi
+    if [ $NOMOUNT -eq 0 ] && grep -qE '^CONFIG_NOMOUNT=[ym]' out/.config; then
+        echo -e "$red[✗] ${VARIANT}: NoMount masih aktif$white"
         exit 1
     fi
 
