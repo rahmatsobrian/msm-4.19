@@ -357,6 +357,16 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
 	buf->error = verify_dirent_name(name, namlen);
 	if (unlikely(buf->error))
 		return buf->error;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	inode = ilookup(buf->sb, ino);
+	if (inode) {
+		bool hidden = susfs_is_inode_sus_path(inode);
+
+		iput(inode);
+		if (hidden)
+			return 0;
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
