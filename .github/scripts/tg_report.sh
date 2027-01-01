@@ -8,7 +8,7 @@ TG_CHAT_ID=${TG_CHAT_ID:-}
 TG_UPLOAD=${TG_UPLOAD:-1}
 KERNEL_NAME=${KERNEL_NAME:-Yoru}
 DEVICE=${DEVICE:-mi8953}
-VARIANTS=${VARIANTS:-Vanilla,KSU,KSU+SUSFS}
+VARIANTS=${VARIANTS:-Vanilla,KSU,KSU+SUSFS,KSU+NoMount,KSU+SUSFS+NoMount}
 RUN_URL=${RUN_URL:--}
 DIR=.ci-report
 mkdir -p "$DIR"
@@ -25,6 +25,8 @@ label() {
     case $1 in
         Vanilla|vanilla|NONKSU|NonKSU) echo "Vanilla" ;;
         KSU) echo "KernelSU" ;;
+        KSU+NoMount) echo "KernelSU + NoMount" ;;
+        KSU+SUSFS+NoMount) echo "KernelSU + SUSFS + NoMount" ;;
         *SUSFS*|*susfs*) echo "KernelSU + SUSFS" ;;
         *) esc "$1" ;;
     esac
